@@ -92,7 +92,8 @@ the byte-pinned `/gstack-ship` renders in `test/fixtures/golden/`).
 | Key | Meaning |
 |---|---|
 | `runner` | the local test command with `{files}` (gstack: `bun test --timeout=30000 {files}`, the 30 s per-test timeout CI uses); set, the local lane gives it only the selected files its tool runs, judged by extension (JS/TS files for `bun test`, `node --test`, `deno test`, vitest, jest, mocha, ava or playwright; `.py` files for pytest; each matched as a whole word, so `npx vitest run` counts and `tests/node/run.sh` does not; every file for any other command, such as a `node scripts/run-tests.js` dispatcher, or one naming both), and the lanes detail names each file it cannot run as not run and not counted as covered, so a `*_test.py` never reaches a local `bun test` (no Python lane runs beside a declared runner; the remote gate and `test_backend` commands still receive the whole selection, a declared test tree's tests included, since that exclusion is local-only); unset, it is detected (bun, vitest or jest for JS/TS files, pytest when python3 can import it (else `pytest` or `python3` is named missing), `node --test`, and `flutter test`/`dart test` per Dart package root, through fvm when that package or an ancestor pins it with `.fvmrc` or `.fvm/fvm_config.json` and fvm is on PATH; `cargo test -p <name>` per Rust crate, run from the root of the workspace the crate is a member of (Cargo's `members` globs, `exclude` and `package.workspace`), else the crate directory; a JS/TS test whose nearest package.json is a nested package declaring vitest or jest (a dependency or its `test` script) runs from that package, with package-relative paths, through the package manager its `packageManager` field or the nearest lockfile up to the repo root names: `pnpm exec`, `yarn`, `bun x`, else `npx`; a JS/TS test file that imports `@playwright/test` at the start of a line, or takes `test` from a repo module that takes `test` from it (Playwright's fixtures pattern, followed through named and `export *` re-exports and `index` modules up to 8 deep, never outside the repo; only the module `test` comes from), runs as `playwright test --reporter=list` from its nearest package through that same package manager, whatever the unit runner is, a type-only import (`import type …`, or one whose every specifier is `type X`) does not count, file arguments are passed as escaped regexes anchored to the path (Playwright reads them as regexes), and a run where every test fails and Playwright says its browser is not installed is `PREGATE_ENVIRONMENT` (a partial install, where some tests pass, stays the diff's failure); a `.js`, `.mjs` or `.cjs` test that loads `node:test` in a statement starting a line, and loads neither vitest nor `@jest/globals`, runs through `node --test` from the repo root even when the repo or its package declares vitest or jest (which find no suite in such a file), while a bun repo keeps `bun test` for it; every other test keeps the root detection, split by language when no one runner fits them all, so `.mjs` and `.py` root tests each get their own runner); nothing detected, a Dart SDK, cargo or package manager missing from PATH, a `.dart` file with no `pubspec.yaml` above it, a `.rs` file outside any crate, or one in a crate whose name Cargo would reject (anything but letters, digits, `_` and `-`), is `incomplete` (the runnable groups still run, so a real failure still fails) |
-| `dependencies` | glob → test files for subprocess targets, runtime reads and generated inputs the import graph cannot see; `[]` declares "no lane needed" (docs, licences). A `[]` on a folder inside a test directory (`test/`, `tests/`, `spec/` or `__tests__/`, as in `"tests/live/**": []`; never the whole directory, so `"test/**": []` changes nothing) is the repo's statement that the tests under it run in their own tier, not in /gstack-ship's local lane: pregate keeps every selected test under that glob out of the local lane, whether touched or picked through an import (a test `.gstack/always-run.json` names still runs; the remote side is unchanged: the remote gate, `test_backend` and any remote platform lane that selects the test still owe it; and only a base-branch or user-owned policy's `[]` counts, never a bootstrap head file read under `--policy-from` head when neither exists), and prints `declared test tree <glob>: N test file(s) not run in the local lane` in the `lanes` lines it records; tests outside the glob still run, and a `[]` on any other glob never skips a test. A `[]` that matches a deleted test does not skip it: the deleted test still runs its owning suite, and a file naming it that `[]` covers (a durations list) counts as covered. With this key present, even empty, the policy [declares lanes](#lane-requirements) |
+| `dependencies` | glob → test files for subprocess targets, runtime reads and generated inputs the import graph cannot see; `[]` declares "no lane needed" (docs, licences). A `[]` on a folder inside a test directory (`test/`, `tests/`, `spec/` or `__tests__/`, as in `"tests/live/**": []`; never the whole directory, so `"test/**": []` changes nothing) is the repo's statement that the tests under it run in their own tier, not in /gstack-ship's local lane: pregate keeps every selected test under that glob out of the local lane, whether touched or picked through an import (a test `.gstack/always-run.json` names still runs; the remote side is unchanged: the remote gate, `test_backend` and any remote platform lane that selects the test still owe it; and only a base-branch or user-owned policy's `[]` counts, never a bootstrap head file read under `--policy-from` head when neither exists), and prints `declared test tree <glob>: N test file(s) not run in the local lane` in the `lanes` lines it records; tests outside the glob still run, and a `[]` on any other glob never skips a test. A `[]` that matches a deleted test does not skip it: the deleted test still runs its owning suite, and a file naming it that `[]` covers (a durations list) counts as covered. With this key present, even empty, the policy [declares lanes](#lane-requirements). For a test tree outside those four folders, such as a Playwright suite that needs servers, see `local_skip` |
+| `local_skip` | folder globs whose Playwright specs stay out of the local lane, for an end-to-end tree outside `test/`, `tests/`, `spec/` and `__tests__/` that needs servers only CI starts (as in `"local_skip": ["apps/web/e2e/**"]`; #4709). Each entry ends in `/**` and names at least one literal folder, so `**`, `*/**` and a file glob such as `apps/web/e2e/*.spec.ts` are refused. Only a file Playwright plainly owns is left out: a JS/TS file under a `package.json` whose own `test` comes from `@playwright/test` (an `import`, or a repo fixture module that takes it from there) and that loads no unit runner (vitest, `@jest/globals`, `bun:test`, `node:test`); an import written inside a template string or a comment does not count. Every other test under the glob keeps its runner and is named on a `local_skip <glob>: N selected test file(s) under it are not Playwright specs, so local_skip keeps them in the local lane` line, so an over-wide glob such as `apps/web/**`, or a unit test that borrows a Playwright helper such as `expect`, never skips a unit test, and the key stays Playwright-only (a wider skip would be a new key). A spec that takes `test` through `require` or a tsconfig path alias is not recognised and still runs. Skipped specs print `declared test tree <glob>: N test file(s) not run in the local lane (listed in local_skip in <policy>; …)`; a test `.gstack/always-run.json` names still runs, a glob that is also a `[]` test tree keeps that wording, and `--explain` names a glob matching no test file. The remote side is unchanged: the remote gate, `test_backend` and any remote platform lane that selects the spec still owe it, and with none of those the repo's own CI is what runs it. The key does not [declare lanes](#lane-requirements), and only a base-branch or user-owned policy's `local_skip` counts: under `--policy-from head` a branch that adds or changes it is refused as loosening, and a bootstrap head file's drops nothing. Older gstack refuses the unknown key, so a repo adopting it should set `min_gstack_version` in `.gstack/ship-policy.json` (an older install then says to upgrade) |
 | `empty_lanes` | extra globs for the docs/no-tests empty lane. Any Markdown file already qualifies with no pin file when no test depends on it (the same import graph as other files: a quoted path, a `join()` of path segments, an import, or a `dependencies` entry). reStructuredText and AsciiDoc count as Markdown here. README, CHANGELOG, CONTRIBUTING, LICENSE, AGENTS and CLAUDE qualify even without `.md`, and so does licence text under any vendored name (`roboto-LICENSE.txt`, `LICENSE-MIT`, `licenses/*.txt`). Source code and files under a test directory never qualify. A test that reads the file still selects that test |
 | `selection` | `workflow.yml/job` → a command printing the lane's file list, for matrices a planner computes (gstack: `scripts/test-free-shards.ts --list`) |
 | `warn` | check ids downgraded to warn; `secrets` and required lanes never. `"lanes"` downgrades only a touched file with no lane: the selected tests still run, a red lane stays `fail` (`PREGATE_LANE_FAILED`) and an unfinished one `incomplete`; a green run is `warn` `PREGATE_NO_LANE` naming the unmapped files |
@@ -103,7 +104,8 @@ the byte-pinned `/gstack-ship` renders in `test/fixtures/golden/`).
 | `sealed` | sealed or eval output that must never reach a public destination; read by the pre-push hook and `gstack-pregate sealed` (see [sealed output](#sealed)) |
 | `price_file` | repo-relative path of the paid gate's call-plan data file (`GSTACK_EVAL_CALLS v1`); `gstack-eval-plan price-gate` prices from it and never executes anything ([docs/eval-calls.md](eval-calls.md)) |
 | `stall_timeout_s` | seconds a test command may print nothing while using under a tenth of one CPU before its process group is killed and the check is `incomplete` (`PREGATE_STALLED`); default 300, `0` disables; `--stall-timeout` overrides; the `--remote` gate is exempt (see [supervision](#supervision)) |
-| `timeout_s` | seconds each runner process may take (the unit-file group, each serial file, each guard without its own `timeout_s`, and the remote gate's deadline) when `--timeout` is not passed; 1 to 3600, default 600. `gstack-ship-preflight` forwards its own `--timeout`; without it, and in the `finish` fallback, this is how a repo with long lanes sets theirs. The whole pregate under `gstack-ship-preflight` has a separate budget, `--step-timeout <s>` (1 to 86400, default 3600): a pregate stopped there prints `PREGATE: time limit hit` and a STOP naming the way out, push and let CI's full run at the tree carry the tests ([CI carry](#ci-carry)), or a larger `--step-timeout` |
+| `timeout_s` | seconds each runner process may take (the unit-file group, each serial file, each guard without its own `timeout_s`, and the remote gate's deadline) when `--timeout` is not passed; 1 to 3600, default 600. `gstack-ship-preflight` forwards its own `--timeout`; without it, and in the `finish` fallback, this is how a repo with long lanes sets theirs. The whole pregate run under a /gstack-ship step has a separate budget, `step_timeout_s` below |
+| `step_timeout_s` | seconds the whole pregate run under one /gstack-ship step may take, every check and lane together (`gstack-ship-preflight` Step 5; `gstack-ship-release` `finish`, `accept` and `push`), when that command's `--step-timeout` is not passed; 1 to 86400, default 3600. Read from the base branch only; pregate itself never uses it. A run stopped at it prints `PREGATE: time limit hit` (see [the step budget](#step-timeout)) |
 | `remote_gate` | the repo's remote test gate command; under 8 cores the local test tier becomes a `requires-remote` obligation naming it, and `--remote` runs it (see [remote gate](#remote-gate)) |
 | `run_profiles` | a map from each profile name to `{ workflow, events, jobs, artifact, max_age_hours?, os?, skippable?, tree_log_step? }`: the GitHub Actions runs `clear --run` verifies as evidence on the identical tree; a profile named after a lane (`free-tests.yml/macos-named-regressions`) clears that lane (see [run evidence](#run-evidence)). `--from-run` and the reuse job verify runs against them too ([from-run](#from-run), [CI reuse](#ci-reuse)) |
 | `remote_gate_runs` | `{ profiles, inventory, skipped? }`: the run profiles that together clear `pregate.json/remote_gate`, the command that prints the remote gate's test files, one per line, which their runs must cover, and an optional command that prints which selected files the gate itself never runs (see [run evidence](#run-evidence)) |
@@ -377,7 +379,10 @@ Two stages with separate clocks, both printed:
   test selects owes no lane, and prints `removed (no lane owed): <path> —
   <why>` (the `lanes` detail adds `N removed path(s)`), when it is a JS, TS,
   Python, Dart or bats test and no remaining file imports it (directly or
-  through a directory it reads; otherwise `still imported by …`). It runs
+  through a directory it reads; otherwise `still imported by …`) and no
+  symlink the branch keeps, tracked or untracked, still resolves to it
+  (otherwise `a symlink still points at it: …`, since the link would
+  dangle once the test is gone). It runs
   the tests of each remaining non-Markdown file that mentions its name
   without the final extension anywhere (`alpha.test`, `test_alpha`:
   a path with or without the extension, or a dotted module), such as a curation list (`files naming it run: …`), and fails closed when
@@ -623,6 +628,43 @@ only the command's own group is killed. SIGINT or SIGTERM to `gstack-pregate`
 itself SIGKILLs every running tree, writes no `pregate.json` and exits 130 or 143. Windows has no
 process groups here: the kill is `taskkill /T /F` on the shell's tree, which
 misses a descendant that was reparented or started detached.
+
+<a id="step-timeout"></a>
+### The whole step's budget: `--step-timeout` and `step_timeout_s`
+
+The deadlines above bound each runner process. The /gstack-ship commands also
+bound the whole `gstack-pregate` run they start, every check and lane together:
+`gstack-ship-preflight` (Step 5) and `gstack-ship-release` `finish` (the rerun
+on the stamped tree, or its preflight stage), `accept` (the rerun on the final
+tree) and `push` (the pre-push guards). The budget is, in order:
+
+1. `--step-timeout <s>` on that command (whole seconds, 1 to 86400);
+2. `step_timeout_s` in the base branch's `.gstack/pregate.json`;
+3. 3600 s.
+
+Only the base branch's copy counts, so a branch that changes the default waits
+until that change lands: `gstack-ship-preflight --policy-from head` ignores the
+branch's value, and `finish` and `accept` keep the base policy for a branch whose
+copy changes anything but its lanes. pregate never reads the key itself; a value that is not
+a whole number from 1 to 86400 refuses the policy with `PREGATE_CONFIG_INVALID`.
+An older gstack refuses the unknown key, so a repo adopting it should raise
+`min_gstack_version` in `.gstack/ship-policy.json` to the release that ships it.
+
+When the budget runs out, the command stops `gstack-pregate` (which kills its
+running tests and exits 143) and prints a line that says so, instead of
+`PREGATE: unreadable (exit 143)`:
+
+```
+PREGATE: time limit hit (finish's pregate on the stamped tree ran past its 3600 s budget, the default; set --step-timeout or step_timeout_s, and was stopped with exit 143; no verdict)
+```
+
+The STOP after it names two ways out. Let CI's full run at the pushed tree
+carry the long lanes instead: map them in `ship_lanes_from`, push, and
+`gstack-ci-carry wait --base <base>` ([CI carry](#ci-carry)). Or give the step
+more time: `--step-timeout <s>` for one run, or `step_timeout_s` for every run
+in the repo (a repo whose local suite runs past an hour on its machines sets,
+say, `"step_timeout_s": 7200`). `push`, and `finish`'s preflight stage when a lane
+waits for CI, name only the second, because those checks are never carried from CI.
 
 <a id="remote-gate"></a>
 ## Small machines and the remote gate
@@ -2068,6 +2110,57 @@ those, each with its scope and its reason:
   no path in the hook), so it never reports less than before. A name too long
   to write once decoded is scanned as `added` plus its extension, and a name
   holding a control character is printed quoted.
+- JavaScript, TypeScript and Go declarations (GST-3500): a key bound by
+  `const`, `let` or `var` (with or without `export` or a type), or by a class
+  field (`private apiKey = "<key>";`), reports as `env.kv.js` in a `.js`,
+  `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.mts` or `.cts` file, and Go's
+  `token := "<key>"`, `var token = "<key>"` and `const apiKey string = "<key>"`
+  report as `env.kv.go` in a `.go` file. Names like these are everywhere in
+  code, so the name never decides: the literal must look like a secret. It
+  either starts with a provider key prefix (`sk-`, `sk_live_`, `ghp_`, `AKIA`,
+  `xox…-`, …) and is not a word, or it is random text: at least 16
+  characters, at least 3.5 bits per character (3.0 for hex such as a UUID or
+  digest), with a run of 8 or more letters and digits that is not a word
+  followed by a number. A `+` chain of quoted pieces is joined first, and a
+  template's text beside its `${…}` slots is read piece by piece. So
+  `const API_KEY = "AUTHENTICATION"`, `"MY_SERVICE_API_KEY"`,
+  `'CorrectHorseBatteryStaple'`, `'terminalFontSize'` and paths give nothing,
+  and neither do types, destructuring, imports, calls and `process.env` reads.
+  Known limits, not read by these rules: a low-entropy human password
+  (`"hunter2hunter2"`); a random token of 16 to 20 characters falls under the
+  bar about one time in six; a fallback after an environment read
+  (`process.env.TOKEN ?? "<key>"`); a declaration that does not start its
+  line; a value on the line after its `=`; `.vue`, `.svelte` and other files.
+- JSON key paths (GBRA-108): in a `.json`, `.json5`, `.jsonc` or `.jsonl`
+  file, a field named exactly `"key"` whose value is a short lowercase path of
+  words (`"key": "sources/vector-index"` in a
+  check's golden output) no longer reports as `env.kv`. A secret, a long mixed
+  run of letters and digits, an uppercase letter in the path or another field
+  name still reports. An environment-variable name as a value
+  (`API_KEY=OPENAI_API_KEY`) still reports too: a dotenv file stores it
+  literally, so it may be a password; allowlist it by value.
+- Run-folder stamps (TRUT-39): `pii.phone.e164` no longer reads a
+  `YYYYMMDD-HHMM` date and minute with a real calendar date
+  (`runs/20261123-1711/`) as a phone number. An impossible date (February 31),
+  hour or minute, and every other grouping, still reports. Known limit: a
+  12-digit number written as 8 digits, a dash and 4 digits that also reads as
+  a real date and time is not reported.
+- Base64 (HARN-108): a credential from the environment is also found by its
+  base64 and base64url text at each of the three byte alignments (of its
+  normalized form and of its bytes as given), so a key inside an encoded blob,
+  `data:` URI or config reports as `env.value` (HIGH). Two short provider
+  shapes can turn up by chance in long base64: Google's `AIza…` inside
+  standard base64 and OpenAI's bare `sk-…` inside base64url. Such a match that
+  starts at least 64 characters into a 200-character run of one alphabet, where
+  the text before it reads as encoded data (mixed case and digits, no `=`, few
+  separators, so never a path or a long name), no longer reports. Keys with a
+  longer fixed prefix (`sk-ant-`, `sk-or-v1-`, `sk-proj-`, `AQ.`) always
+  report, and an exact value is still found by value. Known limits: an `AIza…`
+  key glued after 64 or more random-looking characters of one alphabet reads as
+  chance; base64 wrapped across
+  lines (the `base64` command's and MIME's 76-column output, PEM's 64) is
+  matched line by line, so an encoded value that crosses a line break is not
+  found.
 - Known limits, still reported, allowlist them by value: a JS/TS template key
   built from `${…}` slots (#4287), an array of names in source code
   (`"get_token": [load_auth, "authOperations"]`), and a generic type with

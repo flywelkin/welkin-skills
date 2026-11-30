@@ -347,6 +347,7 @@ gstack_result_anchor() {
     RECEIPT_DOCS_AUDIT_READ) printf '%s' 'receipt-docs-audit-read' ;;
     DOCS_AUDIT_BLOCKED) printf '%s' 'docs-audit-blocked' ;;
     DOCS_RESULT_INVALID) printf '%s' 'docs-result-invalid' ;;
+    DOCS_RUN_FOLDER_MISSING) printf '%s' 'docs-run-folder-missing' ;;
     RECEIPT_PROSE_MISMATCH) printf '%s' 'receipt-prose-mismatch' ;;
     RECEIPT_CARRY_PREGATE_STALE) printf '%s' 'receipt-carry-pregate-stale' ;;
     RECEIPT_GIT_TOO_OLD) printf '%s' 'receipt-git-too-old' ;;
@@ -407,6 +408,7 @@ gstack_result_anchor() {
     OWNER_ANSWERS_SELF_VERIFY) printf '%s' 'owner-answers-self-verify' ;;
     OWNER_ANSWERS_NOT_TAKEABLE) printf '%s' 'owner-answers-not-takeable' ;;
     CAPTAIN_BRIEF_INCOMPLETE) printf '%s' 'captain-brief-incomplete' ;;
+    CAPTAIN_BRIEF_WILL_REOPEN) printf '%s' 'captain-brief-will-reopen' ;;
     PR_SHOTS_INPUT_NOT_FOUND) printf '%s' 'pr-shots-input-not-found' ;;
     PR_SHOTS_INPUT_REFUSED) printf '%s' 'pr-shots-input-refused' ;;
     PR_SHOTS_IDENTICAL) printf '%s' 'pr-shots-identical' ;;

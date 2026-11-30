@@ -94,7 +94,11 @@ branch that changes the policy.
 | `changelog_fragments` | `{ dir, required_checks? }` or `null` | `null` | PRs carry unversioned [CHANGELOG fragments](#changelog-fragments) in `dir` (one flat, repo-relative directory, no `..`) and the merge step ([`land`](#land)) assigns the version (under `merge: direct`, the [release PR](#release-stamp) does). `required_checks` (up to 50 distinct names) are the checks [`train land`](#stamped-trains-under-changelog_fragments-train-land) requires present and green on a stamp commit. `null` keeps `[Unreleased]` sections and per-PR stamps. Needs `min_gstack_version`. |
 
 Containment, checked by `validate` and again at write time: paths and globs are
-repo-relative with no `..` segment, under 256 characters, at most 64 per list,
+repo-relative with no `..` segment, under 256 characters, at most 64 per list
+(`review_exclude_paths` takes up to 256, as long as their exclude pathspecs fit
+in 24,000 argument bytes together, since every reader's one `git diff` carries
+all of them; an older gstack reads a list over 64 as invalid, sets the key aside
+and reviews every file),
 and a glob's regex expansion under 512 characters; `release_tool` is under 512
 characters with no newline; a matched file that resolves through a symlink to
 outside the repository is refused (`POLICY_CONTAINMENT`). A mirror may start
@@ -1330,7 +1334,7 @@ The ```` ```gstack-ship-receipt ```` block is the handoff record: identifiers
 first (`pr`, `head`, `version`, `base`), then the evidence (`gate`, `ci`,
 `head_tree`, `product_patch_id`, `gstack_version`, `review_depth`, `pregate`,
 `issues`, `approval`, `docs`, `review_loop`, `review_loop_exception`, `design`,
-`carry`, `no_stop`), validated
+`carry`, `no_stop`, `outside_voice`), validated
 against the `ship-receipt` schema (`gstack-artifact schema ship-receipt`) and
 read back by `gstack-ship-receipt read`, `result`, `carry` and the queue.
 Since GST-3562 (H), write and the queue's binding check need none of the
@@ -1351,6 +1355,34 @@ and `read`, `result`, `gstack-ship-queue ready`, `train build` and `verify
 --train` accept the receipt like any other. A repository that has a CHANGELOG
 but no version source records no `version` at all (the audit still says what
 it looked for); pass `--version` to name one.
+
+**`outside_voice`.** The second-model read the review ran, from
+`gstack-ship-receipt write --outside-voice '<json>'`, where the JSON is the line
+`gstack-review-dispatch verify` prints after `OUTSIDE_VOICE_RECORD:` (the line
+itself is accepted too, as is `@<file>`): `{ status, provider, model, family }`, with
+`native_family` when the lane's family is known and `reason` for missing coverage.
+`status` is `completed` (a review the outside model returned), `unavailable`
+(Codex or the host reader was down, disabled, rate-limited or refused under
+`cyber_policy` on every attempt) or `skipped` (the review plan listed no outside
+voice). A `completed` record needs the family its model id names (a bare router
+prefix such as `bedrock/` names none) and a recognized `native_family` that
+differs; a same-family fallback (a Claude reader beside a Claude lane), an
+unrecognized family or a missing native family is `RECEIPT_INVALID` and nothing
+is written. Missing coverage never blocks: record it as `unavailable` or
+`skipped`, never as a completed read by the lane's own family. `verify` itself
+reports an outside read it cannot prove cross-family (no model from
+`--outside-model` or the reply's closing `OUTSIDE_STATUS:` line, or no
+`--native-model`) as `unavailable`, so its record always binds, and it prints
+the record only when `VERIFY` is clean (`OUTSIDE_VOICE_RECORD_WITHHELD:`
+otherwise). `--outside-voice` also takes pretty-printed JSON or `verify`'s whole
+output. The field is
+optional, so receipts written before it stay valid. `/gstack-ship` runs
+`verify --outside-voice-out .gstack/tmp/outside-voice.json`, which saves the record
+only when `VERIFY` is clean, and Step 19's write passes `--outside-voice` with that
+file whenever it exists (GST-4140). Codex's closing `OUTSIDE_STATUS:` line in
+Step 11 names `model=` and `family=`, so a Codex read collected without
+`--outside-model` still proves its family. A closing `OUTSIDE_STATUS: unverified`
+records the read as `unavailable`, though its findings still merge.
 
 **`design`.** On a rendered-UI diff (`gstack-diff-scope` reports
 `SCOPE_FRONTEND=true` for the committed range, which counts CSS, views,
@@ -1468,8 +1500,8 @@ the base commit it already resolved (`origin/<base>`, or `<base>`), never
 the branch's copy, so a branch cannot exclude its own files. A branch that adds
 the key gets `REVIEW_EXCLUDE: none (head sets review_exclude_paths; it applies
 after it lands on <base>)` and a normal review. A base policy whose only errors
-are in `review_exclude_paths` or `review_content_patterns` (65 patterns, say,
-past the limit of 64) does not stop the plan: both keys are set aside, every
+are in `review_exclude_paths` or `review_content_patterns` (257 patterns, say,
+past the limit of 256) does not stop the plan: both keys are set aside, every
 file is reviewed as if the base excluded nothing, and every other key, the
 readers' `forbid_paths` included, applies as committed. The plan prints
 `REVIEW_EXCLUDE: fallback (WARNING: …)` naming each error and the fix, on
@@ -1724,7 +1756,11 @@ excluded names its reason.
 <a id="review-diff-ceiling"></a>
 **The review ceiling.** Independently of the key, `gstack-review-dispatch` reads
 each reviewer's diff once before it writes a manifest or a brief (`pass`, `stage`
-and `render`). A diff over 2,000,000 bytes (about 500K tokens) stops with
+and `render`). `pass` reviews a diff over 2,000,000 bytes (about 500K tokens)
+in up to 8 slices that share no file and together cover it
+([review slices](review-policy.md#review-ceiling)). One file over the ceiling by
+itself, a diff that needs more than 8 slices, a slice whose paths take more than
+the 24,000 argument bytes one command may carry, or a standalone `render` stops with
 [`REVIEW_DIFF_TOO_LARGE`](troubleshooting.md#review-diff-too-large), exit 3, and a
 fix chosen by where the policy stands; a `git diff` that fails or runs past
 120 seconds stops with
@@ -1815,7 +1851,9 @@ full preflight, gate dispositions, lane exceptions and rulings
 without `--owner-ref` stop. Only gstack's commands end it: `finish` removes the
 record (only when the open PR's body names that run), `gstack-ship-receipt stop`
 marks it stopped (a new run's preflight replaces it), `gstack-skill-end` marks it finished on any
-outcome, and `gstack-ship-run abandon` ends a run that stopped working, never
+outcome, the run's own Step 22 `gstack-ship-budget close` marks its open record finished (the next
+preflight does the same for an open record whose run's budget ledger already closed, GST-4109; that ledger is the one
+the run's preflight bound to its run id, so an earlier run's late close never ends a later run, GST-4132), and `gstack-ship-run abandon` ends a run that stopped working, never
 within 60 minutes of its last beat unless the harness process it ran under is
 provably gone (GST-3546). No timer ends a run. A bare marker from an
 older gstack reads as `legacy` and an unreadable record as `unreadable`; both
@@ -1848,7 +1886,8 @@ relays the owner's words with `--owner-ref <thread code>:<message id or timestam
 (on Capy the owner, a Captain, has no session on the lane's checkout). A relayed row's
 source is `relayed:<owner ref>`, and its `RULED_NOTE:`, receipt entry and `Ruled note:`
 line say `(relayed from <owner ref>)`, so a reader can check the words against that
-message; without it the refusal is `APPROVAL_RULING_RUN_OPEN`. `add` refuses a
+message. On a repository gh does not report as private they say `(relayed from a private
+message)` instead, and the ref stays in the approval record. Without `--owner-ref` the refusal is `APPROVAL_RULING_RUN_OPEN`. `add` refuses a
 `ruled_note` scope, so `rule` is the only path. A review-log field never makes a
 ruling: `ruled`, `action: "ruled"` or any other claim the lane writes on its own
 row is ignored. Step 16's `finish` reads the branch's rulings
@@ -1865,7 +1904,17 @@ with the `gate_id` its gate disposition needs, since a ruling never closes one
 `gstack-approvals rulings` prints one `Ruled note: …` line per ruling for the
 Pre-Landing Review and the PR body, `gstack-ship-receipt write` records them as
 `ruled_notes` (each with its `head`) and refuses a `--body` that does not carry each
-line word for word, and the READY block prints each as `RULED_NOTE:`.
+line word for word (bare, or as a `- ` or `* ` list item), and the READY block prints each as `RULED_NOTE:`.
+A ruling still covers its finding after edits above it move its line (GSKI-1 #5):
+when a later review raises `path:54:voice` and the ruling names `path:43:voice` at
+an ancestor head, `gstack-ship-receipt write` maps line 43 through that file's diff
+to the commit the later review read, and when the ruled line itself is unchanged and
+lands on 54 it counts the open finding ruled and prints `RULED_SHIFT:`;
+`gstack-review-read` applies the same match to a row that carries the moved
+fingerprint and holds the ruling's head in its range. Another line
+in the same file, another voice or category, a ruled line whose text changed, a
+renamed or binary file and a security finding never match, so each still needs its
+own ruling.
 Step 11.5 reads the same rulings: `gstack-review-read` applies a ruling to a Step 9
 or Step 11 row that carries the finding and whose `range_base..commit` holds the
 ruling's head (a first pass, with no `range_base`: its own commit), lists its
@@ -1902,16 +1951,16 @@ beside the branch's hunks or an uncommitted change reads `STALE` and says which.
 final review stops finish (`behavior, tests or build inputs changed since review`),
 and `gstack-review-plan --post-review` then stops for the owner: ship the edit as
 a ruled note, or keep it and run /gstack-ship again for one more read-only full review.
-The owner's "ship it with the note" is a ruling per edited path, with `edit:<path>`
-as the finding and the stop head as the head; the stop line prints the edited
-paths and the head:
+The owner's "ship it with the note" is a ruling per changed path (a deleted path
+and both paths of a rename included), with `edit:<path>` as the finding and the stop
+head as the head; the stop line prints the changed paths and the head:
 
 ```bash
 gstack-approvals rule --finding 'edit:<path>' --head <stop head> --reason '<why it ships as a note>' \
   --by '<the owner>' --words '<their exact words>' --owner-ref <thread code>:<message id>
 ```
 
-The stop line prints one such command per edited path, with each `edit:<path>`
+The stop line prints one such command per changed path, with each `edit:<path>`
 shell-quoted, so a path with quotes, `$`, `;` or backticks pastes as one argument.
 
 finish then routes a changed path as `RULED_EDIT: <path> (ruled at <head12> by <who>,
@@ -1920,20 +1969,35 @@ ancestor of it, the path's entry in the tree finish routes (mode and bytes, untr
 files included) equals that head's, and no commit after that head touches the path.
 Both trees must hold the path as one file under exactly the spelling finish routes:
 a path git cannot read (`git ls-tree` fails) or holds under another spelling (a
-filename that is not UTF-8 reaches finish with a replacement character), a path
+filename that is not UTF-8 reaches finish with a replacement character), and a path
 whose spelling holds a replacement character (U+FFFD) at all, since it may name
-another file than the one git changed, and a deleted path never match, so a
-ruling cannot clear them. A ruling that does not
-clear its path prints `RULED_EDIT_REFUSED: <path> (<why>; …)` and finish stops.
-A gate-class path, and a test the gate scan promotes to a behavior change, can be
-ruled like any other: the ruling is the owner's call on that exact edit. The stop
-line lists only the PR's own edits since the final review, never a path only a
-base merge moved, and names deletions apart, because a deletion cannot be ruled.
-One ruling never covers another path, and a path edited again after its ruling
-stops finish again, even when a later commit restores the ruled bytes. A path with
-whitespace cannot be ruled, so an edit there keeps the fix and runs /gstack-ship again.
-The ruling clears only the review stop: a changed file the documentation audit
-hashed still needs the stage 3 recovery finish's stop names. The ruling is an ordinary
+another file than the one git changed, never match, so a ruling cannot clear them.
+
+A deletion is ruled the same way, with `edit:<the deleted path>` at the stop head.
+The ruling clears it only when neither the ruled head nor the tree finish routes
+holds the path, a commit in the ruled head's first-parent history deleted a file (or
+a submodule) git held under exactly that spelling, and no commit after the ruled head
+touches the path.
+So a ruling on a path no commit deleted (a typo, or a directory) never clears, a
+file deleted after its edit was ruled stops finish (rule the deletion at the head
+that deleted it), and a file re-created after its deletion was ruled, or re-created
+and deleted again, stops finish too. A rename is a deletion and an addition (git
+compares with `--no-renames`), so it takes two rulings, one for the old path and one
+for the new. A ruled deletion still counts toward the targeted read: deleting money, auth, secret
+or gate code, or a docs claim, gets one targeted reader on HEAD before the receipt
+carries, as a ruled edit to it would.
+
+A ruling that does not clear its path prints `RULED_EDIT_REFUSED: <path> (<why>; …)`
+and finish stops. A gate-class path, and a test the gate scan promotes to a behavior
+change, can be ruled like any other: the ruling is the owner's call on that exact
+edit. The stop line lists only the PR's own edits and deletions since the final
+review, never a path only a base merge moved. One ruling never covers another path,
+and a path edited again after its ruling stops finish again, even when a later commit
+restores the ruled bytes. A path with whitespace cannot be ruled, so a change there
+keeps the fix and runs /gstack-ship again.
+A ruled path the documentation audit hashed also stays fresh at stage 3
+(`DOCS: fresh … ruled=<n>`, GBRA-108); an unruled doc edit still needs the
+stage 3 recovery finish's stop names. The ruling is an ordinary
 ruled note, so it prints as `RULED_NOTE:`, marked `(no RULED_EDIT at this head; not
 applied)` when it cleared no path, the receipt records it and the PR body lists its
 `Ruled note:` line.
@@ -1942,9 +2006,14 @@ applied)` when it cleared no path, the receipt records it and the PR body lists 
 it prints `RULED_EDIT:` for each cleared path and `RULED_EDIT_REFUSED:` for each
 that did not clear, and when every path the fix range changed is cleared and the
 gate scan tags no other path in it, `FIX_RANGE:` reports `runtime_lines=0 ruled=<n>`
-and the range plans as no fix instead of asking for every voice again. A PR with
-targeted classes still gets one targeted reader on HEAD when no targeted record
-covers the ruled bytes; that read is not a review round.
+and the range plans as no fix instead of asking for every voice again. Release
+stamps in the range (Step 12's VERSION and CHANGELOG) need no ruling (HARN-1).
+A PR with targeted classes still gets one targeted reader on HEAD when no
+targeted record covers the ruled bytes; that read is not a review round, and its
+ledger needs no review row. When none of the ruled edits carries a targeted
+class, the record read at `--range-base` (`--targeted-ran`) carries: the plan
+skips the reader and `gstack-ship-receipt write` accepts that record, printing
+`TARGETED_RULED:` and listing the rulings in `review_targeted.ruled_edits`.
 
 <a id="security-findings-stay-private"></a>
 **Security findings stay private (GST-3076).** A PR body keeps every earlier
@@ -2328,6 +2397,7 @@ receipt when the base moves:
 | a merge of the base that edited lines next to the branch's unchanged hunks (the branch's +/- lines, file modes and symlink targets identical and in the same places) | carries with no reader; CI on the merged head is the check (reason `base context moved next to unchanged own lines`, GST-3562) |
 | a merge of the base that spliced lines into one of the branch's hunks (the base replaced the very lines the branch replaces and the merge kept both, GST-2975) | carries after one scoped reader reads the hunks and comes back clean (`RECEIPT_CARRY_SCOPED_REVIEW`, then `carry --scoped-review <record.json>`) |
 | a merge of the base that only re-records the harness pin of a product file (`scripts/harness-pins/<file>.json`; a pinned test or metadata file's pin stays product): at both heads the pin is a regular file (not a symlink), both pinned files resolve, the pin's `blob` is its file's blob, its other fields are the reviewed ones, and `scripts/harness-version.json`'s version and patterns did not move; the pinned file itself still counts as product | carries (reason `regenerated outputs`, GSTA-749) |
+| a merge of the base that itself made some of the branch's exact changes (for example, both sides deleted the same entry), so those hunks left the branch's diff: a clean three-way replay of the reviewed change onto the new base gives the current file's exact bytes and mode, regular files only | carries (reason `branch hunks the base landed identically (<paths>; …)`, HARN-172) |
 | a merge of the base whose resolution changed product code, or moved the branch's lines elsewhere | a fresh /gstack-ship (`RECEIPT_CARRY_PRODUCT_CHANGED`) |
 | a rebase or force-push onto a tree the receipt covers, product diff against the new base unchanged | carries (`carry.ancestry: rewritten`) |
 | any other rebase or force-push | a fresh /gstack-ship (`RECEIPT_CARRY_TREE_MISMATCH`) |
@@ -3426,6 +3496,15 @@ another project. The keys:
 | `exempt_branch_prefixes` | Branch prefixes that gstack's own tools generate; those branches are not checked, and their bodies only warn. |
 | `replace_default_terms` | `true` uses `terms` alone; by default gstack's own list (outside voice, pregate, receipt, ledger, fix-check, carry, stamp, restamp, train, lane, soak and their plurals) is added to it. |
 | `body_since` | A date: the body shape refuses only for PRs created on or after it (default: `since`), so open PRs are not broken by the new rule. |
+| `unfolded_headings` | Heading texts, without the `## ` and in any case, of PR body sections that another check in the repository reads, such as `Wall of shame review report`. gstack-post leaves those sections open where they are, and the body shape check does not count them against the three-line limit or as text outside a fold. Listed words and receipt placement are still checked there ([writing-prs.md](writing-prs.md#sections-kept-open)). |
+
+The smallest valid file is
+`{"codes": [], "terms": [], "replace_default_terms": true, "since": "YYYY-MM-DD"}`,
+plus `unfolded_headings` if you need it. Any file turns on refusals: a
+`word(scope):` title prefix and a body that breaks the shape are refused for PRs
+opened on or after `since`. A repository that only needs one section kept
+open, and wants no other checks, can skip the file and use the
+`<!-- gstack-post: keep-unfolded -->` line under that heading instead.
 
 gstack's own file lists its tracker prefixes (GST, GSTA, GBRA, GEVA, FOUN, HARN,
 ALPH) and R-numbers (`R76`), the crew and Captain names, and the words last
