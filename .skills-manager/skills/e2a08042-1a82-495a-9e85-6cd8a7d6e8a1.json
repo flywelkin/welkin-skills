@@ -10,8 +10,8 @@
   "source": {
     "type": "git",
     "ref": "https://github.com/Fission-AI/OpenSpec.git",
-    "subpath": "skills\\openspec",
+    "subpath": "skills/openspec",
     "branch": null,
-    "revision": "0671026bfce6d03f511d7efbf375bd54692bf397"
+    "revision": "7c853de78c51fc31a2728296f38eae754b9798d5"
   }
 }
