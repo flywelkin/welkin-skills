@@ -11,6 +11,7 @@
     "type": "git",
     "ref": "https://github.com/jnMetaCode/superpowers-zh.git",
     "subpath": "skills\\brainstorming",
-    "branch": null
+    "branch": null,
+    "revision": "cde642278e5a7ea1f85d1791f4cc348aad56d489"
   }
 }

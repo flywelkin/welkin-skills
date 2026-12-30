@@ -11,6 +11,7 @@
     "type": "git",
     "ref": "https://github.com/studyzy/OpenSpec-cn.git",
     "subpath": "skills\\openspec-explore",
-    "branch": null
+    "branch": null,
+    "revision": "61889efc8a217d3365e46a25c2a13a67bea4c802"
   }
 }

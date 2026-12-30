@@ -11,6 +11,7 @@
     "type": "git",
     "ref": "https://github.com/Fission-AI/OpenSpec.git",
     "subpath": "skills\\openspec-continue-change",
-    "branch": null
+    "branch": null,
+    "revision": "7c853de78c51fc31a2728296f38eae754b9798d5"
   }
 }
